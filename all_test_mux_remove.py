@@ -261,6 +261,7 @@ class SocketLEDController:
         with self._lock:
             for s in [1, 2, 3]:
                 self._states[s] = "OFF"
+            self._physical_pins.clear()
             self._apply_outputs(blink_phase=False)
 
     def stop(self):
@@ -2343,13 +2344,13 @@ def main():
         stop_event.set()
         time.sleep(0.5)
     finally:
-        # Restore BlueZ on exit if Bumble was active
-        if USE_BUMBLE:
-            _restore_hci_up(HCI_DEVICE_INDEX)
-        # Do not clean up pins if we are in manual diagnostic mode
+        # Turn off power and LEDs immediately before slower Bluetooth/DB teardown
         if not (args.current or args.voltage):
             clean_all_pins(include_leds=True)
         led_controller.stop()
+        # Restore BlueZ on exit if Bumble was active
+        if USE_BUMBLE:
+            _restore_hci_up(HCI_DEVICE_INDEX)
         jig_db.stop_sync_worker()
         print("[quit] done")
     return 0

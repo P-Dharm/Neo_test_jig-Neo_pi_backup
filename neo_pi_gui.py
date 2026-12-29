@@ -501,13 +501,27 @@ class LocalProcessController:
             except Exception:
                 pass
 
-        # Give it up to 2 seconds to cleanly exit, then force kill
+        # Give it up to 4 seconds to cleanly exit, then force kill and ensure GPIOs are LOW
         def _enforce_kill():
-            time.sleep(2.0)
-            try:
-                res = subprocess.run(["pgrep", "-f", "all_test_mux_remove.py"], capture_output=True, text=True)
-                if res.stdout.strip():
+            for _ in range(16):
+                time.sleep(0.25)
+                try:
+                    res = subprocess.run(["pgrep", "-f", "all_test_mux_remove.py"], capture_output=True, text=True)
+                    if not res.stdout.strip():
+                        break
+                except Exception:
+                    break
+            else:
+                try:
                     subprocess.run(["sudo", "pkill", "-9", "-f", "all_test_mux_remove.py"], timeout=3)
+                except Exception:
+                    pass
+            try:
+                subprocess.run(
+                    ["sudo", "pinctrl", "set", "4,17,22,23,24,25,13,26,27", "op", "dl"],
+                    capture_output=True,
+                    timeout=3,
+                )
             except Exception:
                 pass
 
@@ -1386,7 +1400,7 @@ class NeoPiApp:
                 self.socket_views[b].reset_all()
             return
 
-        m_replaced = re.search(r"\[detect-all\]\s*Socket\s*(\d+)\s*previously failed board removed/replaced", clean, re.IGNORECASE)
+        m_replaced = re.search(r"\[detect-all\]\s*Socket\s*(\d+)\s*previously\s+(?:failed|passed)\s+board removed/replaced", clean, re.IGNORECASE)
         if m_replaced:
             b = int(m_replaced.group(1))
             if b in self.socket_views:

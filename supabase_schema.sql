@@ -87,3 +87,10 @@ WITH CHECK (true);
 -- ALTER TABLE public.jig_test_results DROP COLUMN IF EXISTS mic_snr_db;
 -- ALTER TABLE public.jig_test_results DROP COLUMN IF EXISTS active_quiet_ma;
 -- ALTER TABLE public.jig_test_results DROP COLUMN IF EXISTS active_quiet_db;
+
+TRUNCATE TABLE public.jig_test_results RESTART IDENTITY;
+SELECT setval(
+  pg_get_serial_sequence('public.jig_test_results', 'id'),
+  COALESCE((SELECT MAX(id) FROM public.jig_test_results), 0) + 1,
+  false
+);

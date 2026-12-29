@@ -127,7 +127,7 @@ class RemoteSSHController:
         self.host = "192.168.1.100"
         self.port = 22
         self.username = "isc"
-        self.password = ""
+        self.password = "1234"
         self.key_path = ""
         self.log_path = REMOTE_LOG
         self.is_connected = False
@@ -136,6 +136,7 @@ class RemoteSSHController:
         self.active_channel = None
         self._paramiko_client = None
         self._stop_requested = False
+        self._askpass_path = None
 
     def log(self, text):
         self.log_callback(text)
@@ -169,6 +170,22 @@ class RemoteSSHController:
         except Exception:
             pass
 
+    def _get_askpass_env(self):
+        """Returns an environment dict configured with SSH_ASKPASS for non-interactive password auth."""
+        if not self._askpass_path or not os.path.exists(self._askpass_path):
+            fd, path = tempfile.mkstemp(prefix="neo_askpass_", suffix=".sh")
+            with os.fdopen(fd, "w") as f:
+                f.write("#!/bin/sh\nprintf '%s\\n' \"$NEO_SSH_PASS\"\n")
+            os.chmod(path, 0o700)
+            self._askpass_path = path
+
+        env = os.environ.copy()
+        env["NEO_SSH_PASS"] = self.password if self.password else "1234"
+        env["SSH_ASKPASS"] = self._askpass_path
+        env["SSH_ASKPASS_REQUIRE"] = "force"
+        env.setdefault("DISPLAY", ":0")
+        return env
+
     def connect(self, host, port, username, password="", key_path="", log_path=""):
         """Establishes SSH connectivity to the Raspberry Pi."""
         if self.sim_mode:
@@ -179,7 +196,7 @@ class RemoteSSHController:
         self.host = host.strip()
         self.port = int(port)
         self.username = username.strip()
-        self.password = password
+        self.password = password if password else "1234"
         self.key_path = key_path.strip()
         if log_path.strip():
             self.log_path = log_path.strip()
@@ -212,7 +229,15 @@ class RemoteSSHController:
             if self.key_path and os.path.isfile(self.key_path):
                 cmd.extend(["-i", self.key_path])
             cmd.extend([f"{self.username}@{self.host}", "uname -a"])
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=8)
+            res = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                env=self._get_askpass_env(),
+                text=True,
+                timeout=8
+            )
             if res.returncode == 0:
                 self.is_connected = True
                 self.log(f"[SSH] Connected via OpenSSH CLI: {res.stdout.strip()}")
@@ -268,7 +293,15 @@ class RemoteSSHController:
             if self.key_path and os.path.isfile(self.key_path):
                 ssh_cmd.extend(["-i", self.key_path])
             ssh_cmd.extend([f"{self.username}@{self.host}", cmd_str])
-            res = subprocess.run(ssh_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+            res = subprocess.run(
+                ssh_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                env=self._get_askpass_env(),
+                text=True,
+                timeout=timeout
+            )
             return res.stdout, res.stderr, res.returncode
         except Exception as e:
             return "", str(e), 1
@@ -327,11 +360,15 @@ class RemoteSSHController:
         if self.is_connected:
             self.log("[STOP] Sending SIGINT to all_test_mux_remove.py on Pi...")
             self.run_command_simple("sudo pkill -SIGINT -f all_test_mux_remove.py", timeout=5)
-            time.sleep(1.0)
+            for _ in range(16):
+                time.sleep(0.25)
+                if not self.is_remote_script_running():
+                    break
             if self.is_remote_script_running():
                 self.log("[STOP] Process still active, sending SIGKILL...")
                 self.run_command_simple("sudo pkill -9 -f all_test_mux_remove.py", timeout=5)
-            self.log("[STOP] Remote process terminated.")
+            self.run_command_simple("sudo pinctrl set 4,17,22,23,24,25,13,26,27 op dl", timeout=5)
+            self.log("[STOP] Remote process terminated and all power/LED pins set LOW.")
             return True
         return False
 
@@ -409,6 +446,8 @@ class RemoteSSHController:
                 ssh_cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                env=self._get_askpass_env(),
                 text=True,
                 bufsize=1
             )
@@ -542,7 +581,15 @@ class RemoteSSHController:
             if self.key_path and os.path.isfile(self.key_path):
                 scp_cmd.extend(["-i", self.key_path])
             scp_cmd.extend([f"{self.username}@{self.host}:{found_remote_db}", local_destination])
-            res = subprocess.run(scp_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20)
+            res = subprocess.run(
+                scp_cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                env=self._get_askpass_env(),
+                text=True,
+                timeout=20
+            )
             if res.returncode == 0:
                 return True, f"Successfully fetched via SCP from {found_remote_db}"
             else:
@@ -1253,6 +1300,8 @@ class CMSISDAPCheckWindow(tk.Toplevel):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _process_result(self, out, err, code):
+        if not self.winfo_exists():
+            return
         self.raw_text.insert("end", out if out else f"Error running lsusb:\n{err}")
 
         found_count = 0
@@ -1402,6 +1451,7 @@ class NeoJigApp:
 
         tk.Label(ssh_row, text="Pass/Key:", bg=PANEL_BG, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")).pack(side="left")
         self.pass_entry = tk.Entry(ssh_row, width=10, show="*", bg="#2d3748", fg=TEXT_MAIN, insertbackground=TEXT_MAIN)
+        self.pass_entry.insert(0, self.ssh.password)
         self.pass_entry.pack(side="left", padx=(3, 6))
 
         tk.Label(ssh_row, text="Port:", bg=PANEL_BG, fg=TEXT_MUTED, font=("Segoe UI", 9, "bold")).pack(side="left")
